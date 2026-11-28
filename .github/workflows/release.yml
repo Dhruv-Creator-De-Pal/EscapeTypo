@@ -1,0 +1,71 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux:
+    name: Build Linux release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release
+        run: cargo build --locked --release
+
+      - name: Package release
+        run: tar -czf EscapeTypo-linux-x86_64.tar.gz -C target/release EscapeTypo -C "$GITHUB_WORKSPACE" README.md LICENSE
+
+      - name: Upload release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          path: EscapeTypo-linux-x86_64.tar.gz
+
+  build-windows:
+    name: Build Windows release
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release
+        run: cargo build --locked --release
+
+      - name: Package release
+        run: Compress-Archive -Path target/release/EscapeTypo.exe,README.md,LICENSE -DestinationPath EscapeTypo-windows-x86_64.zip
+
+      - name: Upload release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: EscapeTypo-windows-x86_64.zip
+
+  publish:
+    name: Publish GitHub release
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release archives
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" release-assets/* --title "EscapeTypo $GITHUB_REF_NAME" --generate-notes

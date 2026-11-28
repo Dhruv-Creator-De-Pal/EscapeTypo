@@ -103,7 +103,7 @@ The timer displays elapsed time for the current typing batch. Suggestions, impro
 
 ## Platform support
 
-EscapeTypo is a terminal application built with Rust, Crossterm and Ratatui. The repository does not currently include prebuilt release binaries; build it locally with Cargo on a supported Rust platform.
+EscapeTypo is a terminal application built with Rust, Crossterm and Ratatui. Tagged releases provide prebuilt Linux x86_64 and Windows x86_64 archives. You can also build locally with Cargo on a supported Rust platform.
 
 <div align="center">
   <img src="https://capsule-render.vercel.app/api?type=waving&color=0:22D3EE,50:1D4ED8,100:0F172A&height=140&section=footer&text=Read.%20Type.%20Repeat.&fontSize=28&fontColor=F8FAFC&animation=twinkling" alt="Read. Type. Repeat." width="100%">
