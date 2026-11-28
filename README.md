@@ -99,7 +99,7 @@ When you press Esc, EscapeTypo saves your current batch, your best speed and you
 
 ## Project status
 
-The timer display is currently a placeholder while the experience is being refined. Suggestions, improvements and open-source contributions are welcome as the project continues to grow.
+The timer displays elapsed time for the current typing batch. Suggestions, improvements and open-source contributions are welcome as the project continues to grow.
 
 ## Platform support
 

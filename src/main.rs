@@ -1,21 +1,20 @@
-use lopdf::Document;
-use std::io::Write;
-use std::time::{Duration, Instant};
-use std::path::Path;
-use crossterm::terminal::{enable_raw_mode, disable_raw_mode};
-use crossterm::event::{poll, read, Event, KeyCode};
-use ratatui::backend::CrosstermBackend;
+use crossterm::event::{Event, KeyCode, poll, read};
 use crossterm::execute;
 use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen};
+use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+use lopdf::Document;
+use ratatui::backend::CrosstermBackend;
 use ratatui::text::{Line, Span};
-use serde::{Serialize, Deserialize};
 use ratatui::{
+    Terminal,
     layout::{Alignment, Constraint, Direction, Layout},
     style::{Color, Modifier, Style},
     widgets::{Clear, Paragraph, Wrap},
-    Terminal,
 };
-
+use serde::{Deserialize, Serialize};
+use std::io::{self, Write};
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 #[derive(Serialize, Deserialize)]
 struct SaveState {
@@ -24,6 +23,55 @@ struct SaveState {
     personal_best: u64,
     speed: u64,
     accuracy: u64,
+}
+
+struct TerminalSession {
+    raw_mode_enabled: bool,
+    alternate_screen_entered: bool,
+}
+
+impl TerminalSession {
+    fn enter() -> io::Result<Self> {
+        let mut session = Self {
+            raw_mode_enabled: false,
+            alternate_screen_entered: false,
+        };
+        execute!(std::io::stdout(), EnterAlternateScreen)?;
+        session.alternate_screen_entered = true;
+        enable_raw_mode()?;
+        session.raw_mode_enabled = true;
+        Ok(session)
+    }
+
+    fn restore(&mut self) -> io::Result<()> {
+        let raw_mode_result = if self.raw_mode_enabled {
+            let result = disable_raw_mode();
+            if result.is_ok() {
+                self.raw_mode_enabled = false;
+            }
+            result
+        } else {
+            Ok(())
+        };
+
+        let alternate_screen_result = if self.alternate_screen_entered {
+            let result = execute!(std::io::stdout(), LeaveAlternateScreen);
+            if result.is_ok() {
+                self.alternate_screen_entered = false;
+            }
+            result
+        } else {
+            Ok(())
+        };
+
+        raw_mode_result.and(alternate_screen_result)
+    }
+}
+
+impl Drop for TerminalSession {
+    fn drop(&mut self) {
+        let _ = self.restore();
+    }
 }
 
 fn get_sentences(path_to_the_file: &str) -> Result<Vec<String>, String> {
@@ -38,7 +86,7 @@ fn get_sentences(path_to_the_file: &str) -> Result<Vec<String>, String> {
         .extract_text(&page_numbers)
         .map_err(|error| format!("Could not extract text from the PDF: {error}"))?;
     let mut sentence: Vec<String> = Vec::new();
-    
+
     for line in extract_raw_page.lines() {
         let cleaned_line = line.split_whitespace().collect::<Vec<_>>().join(" ");
         if !cleaned_line.is_empty() {
@@ -82,6 +130,11 @@ fn words_per_minute(typed_chars: &[char], elapsed: Duration) -> u64 {
     wpm.round().clamp(0.0, MAX_REASONABLE_WPM as f64) as u64
 }
 
+fn format_elapsed_time(elapsed: Duration) -> String {
+    let total_seconds = elapsed.as_secs();
+    format!("{:02}:{:02}", total_seconds / 60, total_seconds % 60)
+}
+
 fn validate_pdf_path(path: &str) -> Result<(), String> {
     let trimmed_path = path.trim();
     if trimmed_path.is_empty() {
@@ -97,11 +150,7 @@ fn validate_pdf_path(path: &str) -> Result<(), String> {
 }
 
 fn select_pdf_path(initial_path: Option<&str>) -> Option<String> {
-    execute!(std::io::stdout(), EnterAlternateScreen).ok()?;
-    if enable_raw_mode().is_err() {
-        let _ = execute!(std::io::stdout(), LeaveAlternateScreen);
-        return None;
-    }
+    let mut terminal_session = TerminalSession::enter().ok()?;
     let result = (|| {
         let stdout = std::io::stdout();
         let backend = CrosstermBackend::new(stdout);
@@ -110,118 +159,122 @@ fn select_pdf_path(initial_path: Option<&str>) -> Option<String> {
         let mut error_message = String::new();
 
         loop {
-            terminal.draw(|frame| {
-                let area = frame.area();
-                let vertical = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([
-                        Constraint::Min(2),
-                        Constraint::Length(7),
-                        Constraint::Length(3),
-                        Constraint::Length(3),
-                        Constraint::Min(2),
+            terminal
+                .draw(|frame| {
+                    let area = frame.area();
+                    let vertical = Layout::default()
+                        .direction(Direction::Vertical)
+                        .constraints([
+                            Constraint::Min(2),
+                            Constraint::Length(7),
+                            Constraint::Length(3),
+                            Constraint::Length(3),
+                            Constraint::Min(2),
+                        ])
+                        .split(area);
+
+                    let logo = Paragraph::new(vec![
+                        Line::from(vec![
+                            Span::styled(
+                                "  ESCAPE",
+                                Style::default()
+                                    .fg(Color::Cyan)
+                                    .add_modifier(Modifier::BOLD),
+                            ),
+                            Span::styled(
+                                "TYPO",
+                                Style::default()
+                                    .fg(Color::Blue)
+                                    .add_modifier(Modifier::BOLD),
+                            ),
+                        ]),
+                        Line::from(""),
                     ])
-                    .split(area);
-
-                let logo = Paragraph::new(vec![
-                    Line::from(vec![
-                        Span::styled(
-                            "  ESCAPE",
-                            Style::default()
-                                .fg(Color::Cyan)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(
-                            "TYPO",
-                            Style::default()
-                                .fg(Color::Blue)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                    ]),
-                    Line::from(""),
-                ])
-                .alignment(Alignment::Center);
-                frame.render_widget(logo, vertical[1]);
-
-                let prompt = Paragraph::new("Choose a PDF to practise")
-                    .style(Style::default().fg(Color::White).add_modifier(Modifier::BOLD))
                     .alignment(Alignment::Center);
-                frame.render_widget(prompt, vertical[2]);
+                    frame.render_widget(logo, vertical[1]);
 
-                let input_width = vertical[3].width.saturating_sub(4);
-                let input = Paragraph::new(format!("> {path}"))
-                    .style(Style::default().fg(Color::Yellow))
-                    .block(ratatui::widgets::Block::bordered().title(" PDF path "));
-                let input_area = Layout::default()
-                    .direction(Direction::Horizontal)
-                    .constraints([
-                        Constraint::Min(0),
-                        Constraint::Length(input_width.min(vertical[3].width)),
-                        Constraint::Min(0),
-                    ])
-                    .split(vertical[3])[1];
-                frame.render_widget(input, input_area);
+                    let prompt = Paragraph::new("Choose a PDF to practise")
+                        .style(
+                            Style::default()
+                                .fg(Color::White)
+                                .add_modifier(Modifier::BOLD),
+                        )
+                        .alignment(Alignment::Center);
+                    frame.render_widget(prompt, vertical[2]);
 
-                let help = if error_message.is_empty() {
-                    "Enter  continue    Esc  quit"
-                } else {
-                    &error_message
-                };
-                frame.render_widget(
-                    Paragraph::new(help)
-                        .style(Style::default().fg(if error_message.is_empty() {
-                            Color::DarkGray
-                        } else {
-                            Color::Red
-                        }))
-                        .alignment(Alignment::Center)
-                        .wrap(Wrap { trim: true }),
-                    vertical[4],
-                );
-            }).ok()?;
+                    let input_width = vertical[3].width.saturating_sub(4);
+                    let input = Paragraph::new(format!("> {path}"))
+                        .style(Style::default().fg(Color::Yellow))
+                        .block(ratatui::widgets::Block::bordered().title(" PDF path "));
+                    let input_area = Layout::default()
+                        .direction(Direction::Horizontal)
+                        .constraints([
+                            Constraint::Min(0),
+                            Constraint::Length(input_width.min(vertical[3].width)),
+                            Constraint::Min(0),
+                        ])
+                        .split(vertical[3])[1];
+                    frame.render_widget(input, input_area);
 
-            if poll(Duration::from_millis(100)).ok()? {
-                if let Event::Key(key_event) = read().ok()? {
-                    match key_event.code {
-                        KeyCode::Esc => return None,
-                        KeyCode::Enter => match validate_pdf_path(&path) {
-                            Ok(()) => match get_sentences(path.trim()) {
-                                Ok(_) => return Some(path.trim().to_string()),
-                                Err(message) => error_message = message,
-                            },
+                    let help = if error_message.is_empty() {
+                        "Enter  continue    Esc  quit"
+                    } else {
+                        &error_message
+                    };
+                    frame.render_widget(
+                        Paragraph::new(help)
+                            .style(Style::default().fg(if error_message.is_empty() {
+                                Color::DarkGray
+                            } else {
+                                Color::Red
+                            }))
+                            .alignment(Alignment::Center)
+                            .wrap(Wrap { trim: true }),
+                        vertical[4],
+                    );
+                })
+                .ok()?;
+
+            if poll(Duration::from_millis(100)).ok()?
+                && let Event::Key(key_event) = read().ok()?
+            {
+                match key_event.code {
+                    KeyCode::Esc => return None,
+                    KeyCode::Enter => match validate_pdf_path(&path) {
+                        Ok(()) => match get_sentences(path.trim()) {
+                            Ok(_) => return Some(path.trim().to_string()),
                             Err(message) => error_message = message,
                         },
-                        KeyCode::Backspace => {
-                            path.pop();
-                            error_message.clear();
-                        }
-                        KeyCode::Char(character) => {
-                            path.push(character);
-                            error_message.clear();
-                        }
-                        _ => {}
+                        Err(message) => error_message = message,
+                    },
+                    KeyCode::Backspace => {
+                        path.pop();
+                        error_message.clear();
                     }
+                    KeyCode::Char(character) => {
+                        path.push(character);
+                        error_message.clear();
+                    }
+                    _ => {}
                 }
             }
         }
     })();
-    let _ = disable_raw_mode();
-    let _ = execute!(std::io::stdout(), LeaveAlternateScreen);
+    terminal_session.restore().ok()?;
     result
 }
 
-
-//get the TUI running to get the user screen he wants 
-fn start_TUI(
+//get the TUI running to get the user screen he wants
+fn start_tui(
     sentences: Vec<String>,
     pdf_path: String,
     current_batch: usize,
     personal_best: u64,
     saved_speed: u64,
     saved_accuracy: u64,
-){
-    execute!(std::io::stdout(), EnterAlternateScreen).expect("Failed to enter alternate screen");
-    enable_raw_mode().expect("Failed to enable raw mode");
+) {
+    let mut terminal_session =
+        TerminalSession::enter().expect("Failed to initialize terminal session");
     let stdout = std::io::stdout();
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend).expect("Failed to create terminal");
@@ -392,17 +445,17 @@ fn start_TUI(
         "(•̀ᴗ•́)",
         "(◕⩊◕)",
         "(˶ᵔ ᵕ ᵔ˶)",
-        "(ꈍᴗꈍ)",  
+        "(ꈍᴗꈍ)",
         "(ˆ‿ˆ)",
         "(•ω•)",
-        "(•ᴗ•)"
+        "(•ᴗ•)",
     ];
 
-
-    loop{
+    loop {
         if batch_start >= sentences.len() {
-            disable_raw_mode().expect("Failed to disable raw mode");
-            execute!(std::io::stdout(), LeaveAlternateScreen).expect("Failed to leave alternate screen");
+            terminal_session
+                .restore()
+                .expect("Failed to restore terminal");
             break;
         }
         let batch_end = (batch_start + 4).min(sentences.len());
@@ -433,149 +486,150 @@ fn start_TUI(
             )
         };
 
-        terminal.draw(|f| {
-            let screen = Layout::default()
-                .direction(Direction::Vertical)
+        terminal
+            .draw(|f| {
+                let screen = Layout::default()
+                    .direction(Direction::Vertical)
                     .constraints([
-                    Constraint::Length(2),
-                    Constraint::Min(0),
-                    Constraint::Length(3),
-                ])
-                .split(f.size());
+                        Constraint::Length(2),
+                        Constraint::Min(0),
+                        Constraint::Length(3),
+                    ])
+                    .split(f.area());
 
-            let header = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([
-                    Constraint::Percentage(34),
-                    Constraint::Percentage(33),
-                    Constraint::Percentage(33),
-                ])
-                .split(screen[0]);
+                let header = Layout::default()
+                    .direction(Direction::Horizontal)
+                    .constraints([
+                        Constraint::Percentage(34),
+                        Constraint::Percentage(33),
+                        Constraint::Percentage(33),
+                    ])
+                    .split(screen[0]);
 
-            let white = Style::default().fg(Color::White);
-            let bold_white = white.add_modifier(Modifier::BOLD);
+                let white = Style::default().fg(Color::White);
+                let bold_white = white.add_modifier(Modifier::BOLD);
 
+                f.render_widget(
+                    Paragraph::new(format_elapsed_time(batch_start_time.elapsed()))
+                        .style(white)
+                        .alignment(Alignment::Right),
+                    header[2],
+                );
 
-
-            f.render_widget(
-                Paragraph::new("00:00")
-                    .style(white)
-                    .alignment(Alignment::Right),
-                header[2],
-            );
-
-            let mut colored_captured_lines = Vec::new();
-            let mut character_index = 0;
-            let mut visible_character_index = 0;
-            // Make the letters change color based on whether the character is correct or wrong.
-            for target_line in text.split('\n') {
-                let mut colored_captured_text = Vec::new();
-                for target_char in target_line.chars() {
-                    let is_ghost_position = ghost_position == Some(visible_character_index);
-                    let character_style = if let Some(typed_char) = typed_chars.get(character_index) {
-                        if *typed_char == target_char {
-                            Style::default().fg(Color::Green)
+                let mut colored_captured_lines = Vec::new();
+                let mut character_index = 0;
+                let mut visible_character_index = 0;
+                // Make the letters change color based on whether the character is correct or wrong.
+                for target_line in text.split('\n') {
+                    let mut colored_captured_text = Vec::new();
+                    for target_char in target_line.chars() {
+                        let is_ghost_position = ghost_position == Some(visible_character_index);
+                        let character_style =
+                            if let Some(typed_char) = typed_chars.get(character_index) {
+                                if *typed_char == target_char {
+                                    Style::default().fg(Color::Green)
+                                } else {
+                                    Style::default().fg(Color::Red)
+                                }
+                            } else {
+                                Style::default().fg(Color::White)
+                            };
+                        let character_style = if is_ghost_position {
+                            character_style.bg(Color::Blue)
                         } else {
-                            Style::default().fg(Color::Red)
-                        }
-                    } else {
-                        Style::default().fg(Color::White)
-                    };
-                    let character_style = if is_ghost_position {
-                        character_style.bg(Color::Blue)
-                    } else {
-                        character_style
-                    };
-
-                    colored_captured_text.push(Span::styled(target_char.to_string(), character_style));
-                    character_index += 1;
-                    visible_character_index += 1;
-                }
-                colored_captured_lines.push(Line::from(colored_captured_text));
-                character_index += 1;
-            }
-
-            f.render_widget(
-                Paragraph::new(format!(
-                    "WPM  {}   ACC  {}%   PB  {}",
-                    speed, accuracy, personal_best
-                ))
-                    .style(white)
-                    .alignment(Alignment::Center),
-                header[1],
-            );
-
-            let display_height = text.lines().count().max(1) as u16;
-            let centered_text = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([
-                    Constraint::Min(0),
-                    Constraint::Length(display_height),
-                    Constraint::Min(0),
-                ])
-                .split(screen[1]);
-
-            f.render_widget(Clear, screen[1]);
-            f.render_widget(
-                Paragraph::new(colored_captured_lines)
-                    .style(bold_white)
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: false }),
-                centered_text[1],
-            );
-
-            let footer = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([
-                    Constraint::Min(0),
-                    Constraint::Length(16),
-                ])
-                .split(screen[2]);
-            f.render_widget(
-                Paragraph::new("ESC  to quit")
-                    .style(white)
-                    .alignment(Alignment::Left),
-                footer[0],
-            );
-            f.render_widget(
-                Paragraph::new(face_frames[face_frame])
-                    .style(bold_white)
-                    .alignment(Alignment::Center),
-                footer[1],
-            );
-        }).expect("Failed to draw terminal");
-        if poll(Duration::from_millis(180)).expect("Failed to poll terminal events") {
-            if let Event::Key(key_event) = read().expect("Failed to read terminal event") {
-                match key_event.code {
-                    KeyCode::Esc => {
-                        let save_data = SaveState {
-                            pdf_path: pdf_path.clone(),
-                            current_batch: batch_start,
-                            personal_best,
-                            speed: latest_speed,
-                            accuracy: latest_accuracy,
+                            character_style
                         };
-                        let serialized_data = bincode::serialize(&save_data).expect("Failed to serialize save data");
-                        std::fs::File::create("save_file.bin")
-                            .expect("Failed to create save file")
-                            .write_all(&serialized_data)
-                            .expect("Failed to write save data to file");
-                        disable_raw_mode().expect("Failed to disable raw mode");
-                        execute!(std::io::stdout(), LeaveAlternateScreen).expect("Failed to leave alternate screen");
-                        break;
-                    }
 
-                    // Capture the character from the user input in real time.
-                    KeyCode::Char(c) => {
-                        typed_chars.push(c);
-                        face_frame = (face_frame + 1) % face_frames.len();
+                        colored_captured_text
+                            .push(Span::styled(target_char.to_string(), character_style));
+                        character_index += 1;
+                        visible_character_index += 1;
                     }
-                    KeyCode::Enter => {
-                        typed_chars.push('\n');
-                        face_frame = (face_frame + 1) % face_frames.len();
-                    }
-                    _ => {}
+                    colored_captured_lines.push(Line::from(colored_captured_text));
+                    character_index += 1;
                 }
+
+                f.render_widget(
+                    Paragraph::new(format!(
+                        "WPM  {}   ACC  {}%   PB  {}",
+                        speed, accuracy, personal_best
+                    ))
+                    .style(white)
+                    .alignment(Alignment::Center),
+                    header[1],
+                );
+
+                let display_height = text.lines().count().max(1) as u16;
+                let centered_text = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([
+                        Constraint::Min(0),
+                        Constraint::Length(display_height),
+                        Constraint::Min(0),
+                    ])
+                    .split(screen[1]);
+
+                f.render_widget(Clear, screen[1]);
+                f.render_widget(
+                    Paragraph::new(colored_captured_lines)
+                        .style(bold_white)
+                        .alignment(Alignment::Center)
+                        .wrap(Wrap { trim: false }),
+                    centered_text[1],
+                );
+
+                let footer = Layout::default()
+                    .direction(Direction::Horizontal)
+                    .constraints([Constraint::Min(0), Constraint::Length(16)])
+                    .split(screen[2]);
+                f.render_widget(
+                    Paragraph::new("ESC  to quit")
+                        .style(white)
+                        .alignment(Alignment::Left),
+                    footer[0],
+                );
+                f.render_widget(
+                    Paragraph::new(face_frames[face_frame])
+                        .style(bold_white)
+                        .alignment(Alignment::Center),
+                    footer[1],
+                );
+            })
+            .expect("Failed to draw terminal");
+        if poll(Duration::from_millis(180)).expect("Failed to poll terminal events")
+            && let Event::Key(key_event) = read().expect("Failed to read terminal event")
+        {
+            match key_event.code {
+                KeyCode::Esc => {
+                    let save_data = SaveState {
+                        pdf_path: pdf_path.clone(),
+                        current_batch: batch_start,
+                        personal_best,
+                        speed: latest_speed,
+                        accuracy: latest_accuracy,
+                    };
+                    let serialized_data =
+                        bincode::serialize(&save_data).expect("Failed to serialize save data");
+                    std::fs::File::create("save_file.bin")
+                        .expect("Failed to create save file")
+                        .write_all(&serialized_data)
+                        .expect("Failed to write save data to file");
+                    terminal_session
+                        .restore()
+                        .expect("Failed to restore terminal");
+                    break;
+                }
+
+                // Capture the character from the user input in real time.
+                KeyCode::Char(c) => {
+                    typed_chars.push(c);
+                    face_frame = (face_frame + 1) % face_frames.len();
+                }
+                KeyCode::Enter => {
+                    typed_chars.push('\n');
+                    face_frame = (face_frame + 1) % face_frames.len();
+                }
+                _ => {}
             }
         }
         if typed_chars.len() >= text.chars().count() {
@@ -592,8 +646,6 @@ fn start_TUI(
     }
 }
 
-
-    
 fn main() {
     let saved_state = std::fs::read("save_file.bin")
         .ok()
@@ -625,7 +677,7 @@ fn main() {
             return;
         }
     };
-    start_TUI(
+    start_tui(
         sentences,
         path_to_the_file_main,
         current_batch,
@@ -635,5 +687,18 @@ fn main() {
     );
 }
 
-
 // /home/dhruv/Downloads/test_for_app.pdf
+
+#[cfg(test)]
+mod tests {
+    use super::format_elapsed_time;
+    use std::time::Duration;
+
+    #[test]
+    fn formats_elapsed_time_without_wrapping_after_an_hour() {
+        assert_eq!(format_elapsed_time(Duration::ZERO), "00:00");
+        assert_eq!(format_elapsed_time(Duration::from_secs(59)), "00:59");
+        assert_eq!(format_elapsed_time(Duration::from_secs(60)), "01:00");
+        assert_eq!(format_elapsed_time(Duration::from_secs(3600)), "60:00");
+    }
+}

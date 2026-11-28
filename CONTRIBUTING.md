@@ -68,4 +68,4 @@ Follow standard Rust formatting and prefer clear, focused changes. Avoid committ
 
 ## Project status
 
-The timer experience is still being refined. Suggestions and open-source contributions are welcome.
+Suggestions and open-source contributions are welcome.
