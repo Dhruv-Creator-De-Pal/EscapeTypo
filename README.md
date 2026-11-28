@@ -97,10 +97,6 @@ You will need a terminal and a PDF with selectable text. For development setup a
 
 When you press Esc, EscapeTypo saves your current batch, your best speed and your latest stats on your computer. Open the same PDF again, and you can continue from the batch you were working on.
 
-## Project status
-
-The timer display is currently a placeholder while the experience is being refined. Suggestions, improvements and open-source contributions are welcome as the project continues to grow.
-
 ## Platform support
 
 EscapeTypo is a terminal application built with Rust, Crossterm and Ratatui. The repository does not currently include prebuilt release binaries; build it locally with Cargo on a supported Rust platform.
